@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Absen QR Santri</title>
+  <script src="https://unpkg.com/html5-qrcode"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 480px; margin: 24px auto; padding: 0 16px; }
+    #reader { width: 100%; border-radius: 12px; overflow: hidden; }
+    .row { display: flex; gap: 8px; margin-top: 12px; }
+    input, button { padding: 10px 12px; font-size: 15px; border-radius: 8px; border: 1px solid #cbd5e1; }
+    input { flex: 1; }
+    button { background: #15803d; color: #fff; border: 0; cursor: pointer; }
+    #status { margin-top: 12px; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <h2>Absen Santri (QR Code)</h2>
+  <input id="tanggal" type="date" />
+  <div id="reader" style="margin-top:12px;"></div>
+
+  <div class="row">
+    <input id="idYys" placeholder="Scan USB / ketik ID YYS lalu Enter" />
+    <button id="btnKirim" type="button">Absen (H)</button>
+  </div>
+  <div id="status"></div>
+
+  <script>
+    const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwoCaJTC0yOP4DfyDY81sZPGwFpQ0Al0xJO2Zqxdu9cCN038tMmHHrkfsoGdssumWOPUQ/exec";
+    const tanggalEl = document.getElementById("tanggal");
+    const idEl = document.getElementById("idYys");
+    const statusEl = document.getElementById("status");
+    tanggalEl.value = new Date().toISOString().slice(0, 10);
+
+    let lastScan = "";
+    let lastTime = 0;
+
+    async function kirimAbsen(idYys) {
+      const cleanId = (idYys || "").trim();
+      if (!cleanId) return;
+      statusEl.textContent = `Mengirim ${cleanId}...`;
+
+      try {
+        // text/plain menghindari preflight CORS yang sering memblokir Apps Script
+        const res = await fetch(APPS_SCRIPT_URL, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({
+            id_yys: cleanId,
+            tanggal: tanggalEl.value,
+            status: "H"
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        statusEl.textContent = data.message || `Tercatat (H): ${cleanId}`;
+        idEl.value = "";
+        idEl.focus();
+      } catch (err) {
+        statusEl.textContent = `Gagal kirim: ${err.message}`;
+      }
+    }
+
+    document.getElementById("btnKirim").addEventListener("click", () => kirimAbsen(idEl.value));
+    idEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") kirimAbsen(idEl.value);
+    });
+
+    const scanner = new Html5Qrcode("reader");
+    scanner.start(
+      { facingMode: "environment" },
+      { fps: 10, qrbox: { width: 240, height: 240 } },
+      (decodedText) => {
+        const now = Date.now();
+        if (decodedText === lastScan && now - lastTime < 2500) return;
+        lastScan = decodedText;
+        lastTime = now;
+        kirimAbsen(decodedText);
+      },
+      () => {}
+    ).catch((err) => {
+      statusEl.textContent = `Kamera gagal dibuka: ${err}. Gunakan input ID YYS.`;
+    });
+  </script>
+</body>
+</html>
