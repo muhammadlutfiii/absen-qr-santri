@@ -2,84 +2,172 @@
 <html lang="id">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Absen QR Santri</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+  <title>Absen Santri (QR Code)</title>
   <script src="https://unpkg.com/html5-qrcode"></script>
   <style>
-    body { font-family: system-ui, sans-serif; max-width: 480px; margin: 24px auto; padding: 0 16px; }
-    #reader { width: 100%; border-radius: 12px; overflow: hidden; }
-    .row { display: flex; gap: 8px; margin-top: 12px; }
-    input, button { padding: 10px 12px; font-size: 15px; border-radius: 8px; border: 1px solid #cbd5e1; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #f1f5f9;
+      color: #0f172a;
+      margin: 0;
+      padding: 16px;
+    }
+    .card {
+      max-width: 480px;
+      margin: 0 auto;
+      background: #fff;
+      border-radius: 16px;
+      padding: 20px;
+      box-shadow: 0 4px 20px rgba(15, 23, 42, 0.06);
+    }
+    h1 { margin: 0 0 6px; font-size: 22px; }
+    p.sub { margin: 0 0 16px; font-size: 13px; color: #475569; }
+    .controls { display: flex; gap: 8px; margin-bottom: 12px; }
+    input, button {
+      font-size: 14px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid #cbd5e1;
+    }
     input { flex: 1; }
-    button { background: #15803d; color: #fff; border: 0; cursor: pointer; }
-    #status { margin-top: 12px; font-size: 14px; }
+    button {
+      background: #145335;
+      color: #fff;
+      border: 0;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.secondary { background: #334155; }
+    #reader {
+      width: 100%;
+      min-height: 240px;
+      background: #0f172a;
+      border-radius: 12px;
+      overflow: hidden;
+      margin-bottom: 12px;
+    }
+    #status {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 13px;
+      display: none;
+    }
+    #status.ok { display: block; background: #dcfce7; color: #166534; }
+    #status.err { display: block; background: #fee2e2; color: #991b1b; }
+    #status.info { display: block; background: #e2e8f0; color: #1e293b; }
   </style>
 </head>
 <body>
-  <h2>Absen Santri (QR Code)</h2>
-  <input id="tanggal" type="date" />
-  <div id="reader" style="margin-top:12px;"></div>
+  <div class="card">
+    <h1>Absen Santri (QR Code)</h1>
+    <p class="sub">Scan QR kartu santri. Status otomatis tercatat <b>H</b> di Rekapitulasi.</p>
 
-  <div class="row">
-    <input id="idYys" placeholder="Scan USB / ketik ID YYS lalu Enter" />
-    <button id="btnKirim" type="button">Absen (H)</button>
+    <div class="controls">
+      <input id="tanggal" type="date" />
+      <button id="btnKamera" type="button" class="secondary">Buka Kamera</button>
+    </div>
+
+    <div id="reader"></div>
+
+    <div class="controls">
+      <input id="idYys" placeholder="Scan USB / ketik Id YYS lalu Enter" />
+      <button id="btnKirim" type="button">Absen (H)</button>
+    </div>
+
+    <div id="status"></div>
   </div>
-  <div id="status"></div>
 
   <script>
+    // 1. Ganti dengan URL /exec hasil Deploy > New deployment di Apps Script
     const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwoCaJTC0yOP4DfyDY81sZPGwFpQ0Al0xJO2Zqxdu9cCN038tMmHHrkfsoGdssumWOPUQ/exec";
+    // 2. Harus sama persis dengan CONFIG.API_SECRET_KEY di Code.gs
+    const API_SECRET_KEY = "KAMTIB_SCANNER_2026";
+
     const tanggalEl = document.getElementById("tanggal");
     const idEl = document.getElementById("idYys");
     const statusEl = document.getElementById("status");
+    const btnKamera = document.getElementById("btnKamera");
+
     tanggalEl.value = new Date().toISOString().slice(0, 10);
 
+    let scanner = null;
+    let kameraAktif = false;
     let lastScan = "";
     let lastTime = 0;
+
+    function showStatus(msg, type = "info") {
+      statusEl.textContent = msg;
+      statusEl.className = type;
+    }
 
     async function kirimAbsen(idYys) {
       const cleanId = (idYys || "").trim();
       if (!cleanId) return;
-      statusEl.textContent = `Mengirim ${cleanId}...`;
 
+      showStatus("Mengirim " + cleanId + "...", "info");
       try {
-        // text/plain menghindari preflight CORS yang sering memblokir Apps Script
         const res = await fetch(APPS_SCRIPT_URL, {
           method: "POST",
           headers: { "Content-Type": "text/plain;charset=utf-8" },
           body: JSON.stringify({
+            action: "absen_qr",
+            apiKey: API_SECRET_KEY,
             id_yys: cleanId,
             tanggal: tanggalEl.value,
-            status: "H"
+            petugas: "Scanner QR (GitHub)"
           })
         });
-        const data = await res.json().catch(() => ({}));
-        statusEl.textContent = data.message || `Tercatat (H): ${cleanId}`;
-        idEl.value = "";
-        idEl.focus();
+
+        const data = await res.json();
+        if (data.success) {
+          showStatus(data.message || ("Tercatat (H): " + cleanId), "ok");
+          idEl.value = "";
+          idEl.focus();
+        } else {
+          showStatus(data.message || "Gagal mencatat absen.", "err");
+        }
       } catch (err) {
-        statusEl.textContent = `Gagal kirim: ${err.message}`;
+        showStatus("Gagal terhubung ke server: " + err.message, "err");
       }
     }
 
+    async function toggleKamera() {
+      if (!scanner) {
+        scanner = new Html5Qrcode("reader");
+      }
+      if (kameraAktif) {
+        await scanner.stop().catch(() => {});
+        kameraAktif = false;
+        btnKamera.textContent = "Buka Kamera";
+        return;
+      }
+      try {
+        await scanner.start(
+          { facingMode: "environment" },
+          { fps: 10, qrbox: { width: 220, height: 220 } },
+          (decodedText) => {
+            const now = Date.now();
+            if (decodedText === lastScan && now - lastTime < 2500) return;
+            lastScan = decodedText;
+            lastTime = now;
+            kirimAbsen(decodedText);
+          },
+          () => {}
+        );
+        kameraAktif = true;
+        btnKamera.textContent = "Tutup Kamera";
+      } catch (err) {
+        showStatus("Kamera gagal dibuka: " + err, "err");
+      }
+    }
+
+    btnKamera.addEventListener("click", toggleKamera);
     document.getElementById("btnKirim").addEventListener("click", () => kirimAbsen(idEl.value));
     idEl.addEventListener("keydown", (e) => {
       if (e.key === "Enter") kirimAbsen(idEl.value);
-    });
-
-    const scanner = new Html5Qrcode("reader");
-    scanner.start(
-      { facingMode: "environment" },
-      { fps: 10, qrbox: { width: 240, height: 240 } },
-      (decodedText) => {
-        const now = Date.now();
-        if (decodedText === lastScan && now - lastTime < 2500) return;
-        lastScan = decodedText;
-        lastTime = now;
-        kirimAbsen(decodedText);
-      },
-      () => {}
-    ).catch((err) => {
-      statusEl.textContent = `Kamera gagal dibuka: ${err}. Gunakan input ID YYS.`;
     });
   </script>
 </body>
