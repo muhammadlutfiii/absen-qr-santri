@@ -1,0 +1,1288 @@
+<script>
+  const STATE = {
+    token: sessionStorage.getItem('absensi_h_token') || '',
+    user: null,
+    currentPage: 'dashboard',
+    spreadsheetUrl: '',
+    santriList: [],
+    rekapMode: 'tanggal',
+    lastRekapData: null,
+    scanners: {
+      absen: null,
+      izin: null,
+      alpha: null
+    },
+    lastScan: { code: '', time: 0 },
+    rekapTimer: null
+  };
+
+  // ================= INITIALIZATION =================
+  document.addEventListener('DOMContentLoaded', function () {
+    const today = getTodayIso();
+    const thisMonth = today.slice(0, 7);
+
+    document.getElementById('dashDateInput').value = today;
+    document.getElementById('absenDateInput').value = today;
+    document.getElementById('rekapStartDate').value = today;
+    document.getElementById('rekapEndDate').value = today;
+    document.getElementById('rekapMonthInput').value = thisMonth;
+    document.getElementById('izinTglMulai').value = today;
+    document.getElementById('izinTglSelesai').value = today;
+    document.getElementById('alphaTanggal').value = today;
+
+    startLiveClock();
+    setupGlobalShortcut();
+
+    if (STATE.token) {
+      callServer('validateSession', STATE.token)
+        .then(function (res) {
+          if (res && res.valid) {
+            onLoginSuccess(STATE.token, res.user);
+          } else {
+            showLoginView();
+          }
+        })
+        .catch(function () {
+          showLoginView();
+        });
+    } else {
+      showLoginView();
+    }
+  });
+
+  function getTodayIso() {
+    const d = new Date();
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return yyyy + '-' + mm + '-' + dd;
+  }
+
+  function callServer(fnName) {
+    const args = Array.prototype.slice.call(arguments, 1);
+    return new Promise(function (resolve, reject) {
+      if (typeof google === 'undefined' || !google.script || !google.script.run) {
+        reject(new Error('Google Apps Script runtime tidak terdeteksi.'));
+        return;
+      }
+      const runner = google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler(function (err) {
+          const msg = (err && err.message) ? err.message : String(err);
+          if (msg.indexOf('AUTH_REQUIRED') !== -1) {
+            showToast('Sesi berakhir, silakan login ulang.', 'error');
+            handleForceLogout();
+          }
+          reject(new Error(msg));
+        });
+      runner[fnName].apply(runner, args);
+    });
+  }
+
+  // ================= AUTHENTICATION =================
+  function togglePasswordVisibility() {
+    const inp = document.getElementById('loginPassword');
+    const btn = document.querySelector('.toggle-pass-btn');
+    if (inp.type === 'password') {
+      inp.type = 'text';
+      btn.textContent = 'Tutup';
+    } else {
+      inp.type = 'password';
+      btn.textContent = 'Lihat';
+    }
+  }
+
+  function initDatabaseFirstTime() {
+    showToast('Menyiapkan sheet database Spreadsheet...', 'success');
+    callServer('setupDatabaseFromClient', '')
+      .then(function (res) {
+        showToast(res.message || 'Database siap! Silakan login.', 'success');
+      })
+      .catch(function (err) {
+        showToast('Gagal setup: ' + err.message, 'error');
+      });
+  }
+
+  function handleLogin(e) {
+    e.preventDefault();
+    const username = document.getElementById('loginUsername').value.trim();
+    const password = document.getElementById('loginPassword').value;
+    const errBox = document.getElementById('loginError');
+    const btn = document.getElementById('loginSubmitBtn');
+
+    errBox.classList.add('hidden');
+    btn.disabled = true;
+    btn.textContent = 'Memeriksa akun...';
+
+    callServer('loginUser', username, password)
+      .then(function (res) {
+        btn.disabled = false;
+        btn.textContent = 'Masuk ke Dashboard';
+        if (res && res.success) {
+          onLoginSuccess(res.token, res.user);
+        } else {
+          errBox.textContent = (res && res.message) || 'Login gagal.';
+          errBox.classList.remove('hidden');
+        }
+      })
+      .catch(function (err) {
+        btn.disabled = false;
+        btn.textContent = 'Masuk ke Dashboard';
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+      });
+  }
+
+  function onLoginSuccess(token, user) {
+    STATE.token = token;
+    STATE.user = user;
+    sessionStorage.setItem('absensi_h_token', token);
+
+    document.getElementById('loginView').classList.add('hidden');
+    document.getElementById('appShell').classList.remove('hidden');
+
+    const initials = getInitials(user.nama || user.username);
+    document.getElementById('topbarAvatar').textContent = initials;
+    document.getElementById('topbarUserName').textContent = user.nama || user.username;
+    document.getElementById('topbarUserRole').textContent = user.jabatan || 'Pengurus Kamtib';
+
+    loadSantriCache();
+    navigateTo('dashboard');
+  }
+
+  function showLoginView() {
+    stopAllScanners();
+    document.getElementById('appShell').classList.add('hidden');
+    document.getElementById('loginView').classList.remove('hidden');
+  }
+
+  function handleLogout() {
+    callServer('logoutUser', STATE.token).catch(function () {});
+    handleForceLogout();
+  }
+
+  function handleForceLogout() {
+    STATE.token = '';
+    STATE.user = null;
+    sessionStorage.removeItem('absensi_h_token');
+    showLoginView();
+  }
+
+  // ================= NAVIGATION =================
+  function toggleSidebar(open) {
+    const sb = document.getElementById('sidebar');
+    if (open) sb.classList.add('open');
+    else sb.classList.remove('open');
+  }
+
+  function navigateTo(page) {
+    stopAllScanners();
+    STATE.currentPage = page;
+    toggleSidebar(false);
+
+    document.querySelectorAll('.nav-item[data-page]').forEach(function (el) {
+      el.classList.toggle('active', el.getAttribute('data-page') === page);
+    });
+
+    updateMobileBottomNav(page);
+
+    document.querySelectorAll('.page-section').forEach(function (sec) {
+      sec.classList.add('hidden');
+    });
+    const target = document.getElementById('page-' + page);
+    if (target) target.classList.remove('hidden');
+
+    if (page === 'dashboard') loadDashboard();
+    else if (page === 'absen') {
+      loadAbsenLogs();
+      setTimeout(function () {
+        document.getElementById('absenCodeInput').focus();
+      }, 150);
+    } else if (page === 'rekap') loadRekapitulasi();
+    else if (page === 'perizinan') {
+      loadSantriCache();
+      loadPerizinan();
+    } else if (page === 'alpha') {
+      loadSantriCache();
+      loadAlpha();
+    } else if (page === 'santri') loadSantriPage();
+    else if (page === 'pengaturan') loadUsersPage();
+  }
+
+  function updateMobileBottomNav(page) {
+    const nav = document.getElementById('mobileBottomNav');
+    const track = document.getElementById('mobileNavTrack');
+    if (!nav || !track) return;
+
+    let activeBtn = null;
+    nav.querySelectorAll('.mobile-nav-btn').forEach(function (btn) {
+      const isMatch = btn.getAttribute('data-page') === page;
+      btn.classList.toggle('active', isMatch);
+      if (isMatch) activeBtn = btn;
+    });
+
+    if (!activeBtn) {
+      nav.classList.add('no-notch');
+      return;
+    }
+
+    nav.classList.remove('no-notch');
+    requestAnimationFrame(function () {
+      const navRect = nav.getBoundingClientRect();
+      const btnRect = activeBtn.getBoundingClientRect();
+      if (navRect.width > 0 && btnRect.width > 0) {
+        const cx = (btnRect.left - navRect.left) + (btnRect.width / 2);
+        track.style.transform = 'translateX(' + (cx - 1100) + 'px)';
+      }
+    });
+  }
+
+  window.addEventListener('resize', function () {
+    if (STATE.currentPage) updateMobileBottomNav(STATE.currentPage);
+  });
+
+  function refreshCurrentPage() {
+    navigateTo(STATE.currentPage);
+    showToast('Data diperbarui.', 'success');
+  }
+
+  function setupGlobalShortcut() {
+    document.addEventListener('keydown', function (e) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        const inp = document.getElementById('globalSearchInput');
+        if (inp) inp.focus();
+      }
+    });
+    document.addEventListener('click', function (e) {
+      if (!e.target.closest('.autocomplete-wrap')) {
+        document.querySelectorAll('.autocomplete-list').forEach(function (el) {
+          el.classList.add('hidden');
+        });
+      }
+    });
+  }
+
+  function handleGlobalSearch(q) {
+    const val = q.trim();
+    if (STATE.currentPage === 'rekap') {
+      document.getElementById('rekapSearchInput').value = val;
+      debouncedLoadRekap();
+    } else if (STATE.currentPage === 'santri') {
+      document.getElementById('santriSearchInput').value = val;
+      renderSantriTable();
+    } else if (STATE.currentPage === 'perizinan') {
+      document.getElementById('izinTableSearch').value = val;
+      loadPerizinan();
+    } else if (STATE.currentPage === 'alpha') {
+      document.getElementById('alphaTableSearch').value = val;
+      loadAlpha();
+    } else if (val.length >= 2) {
+      navigateTo('santri');
+      document.getElementById('santriSearchInput').value = val;
+    }
+  }
+
+  function openSpreadsheetLink() {
+    if (STATE.spreadsheetUrl) {
+      window.open(STATE.spreadsheetUrl, '_blank');
+    } else {
+      showToast('URL Spreadsheet belum termuat, muat ulang Dashboard.', 'error');
+    }
+  }
+
+  // ================= DASHBOARD =================
+  function loadDashboard() {
+    const tgl = document.getElementById('dashDateInput').value || getTodayIso();
+    document.getElementById('dashReminderSub').textContent = 'Tanggal aktif: ' + formatIndoDate(tgl);
+
+    callServer('getDashboardData', STATE.token, tgl)
+      .then(function (data) {
+        STATE.spreadsheetUrl = data.spreadsheetUrl || '';
+
+        document.getElementById('kpiTotalSantri').textContent = data.totalSantri;
+        document.getElementById('kpiTotalKamar').textContent = data.totalKamar;
+        document.getElementById('kpiHadir').textContent = data.hadirCount;
+        document.getElementById('kpiHadirPctChip').textContent = data.returnPercentage + '%';
+        document.getElementById('kpiBelum').textContent = data.belumCount + data.izinCount + data.alphaCount;
+        document.getElementById('kpiIzinAlphaDetail').textContent =
+          'I: ' + data.izinCount + ' · A: ' + data.alphaCount + ' · Blm: ' + data.belumCount;
+
+        const badgeBelum = document.getElementById('navBadgeBelum');
+        if (data.belumCount > 0) {
+          badgeBelum.textContent = data.belumCount;
+          badgeBelum.classList.remove('hidden');
+        } else {
+          badgeBelum.classList.add('hidden');
+        }
+
+        renderWeeklyChart(data.weeklyStats || []);
+        renderKamarStats(data.kamarStats || []);
+        renderRecentLogs(data.recentLogs || []);
+        renderGauge(data.returnPercentage, data.hadirCount, data.izinCount, data.alphaCount);
+      })
+      .catch(function (err) {
+        showToast('Gagal memuat dashboard: ' + err.message, 'error');
+      });
+  }
+
+  function renderWeeklyChart(stats) {
+    const wrap = document.getElementById('weeklyBarChart');
+    if (!stats.length) {
+      wrap.innerHTML = '<div style="color:var(--text-muted); margin:auto;">Belum ada data</div>';
+      return;
+    }
+
+    let maxPct = 0;
+    stats.forEach(function (s) { if (s.percentage > maxPct) maxPct = s.percentage; });
+
+    wrap.innerHTML = stats.map(function (s, idx) {
+      const hPx = Math.max(28, Math.round((s.percentage / 100) * 128));
+      let cls = 'striped';
+      if (s.hadir > 0) {
+        cls = (idx === stats.length - 1 || s.percentage === maxPct) ? 'dark' : 'medium';
+      }
+      const tooltip = (idx === stats.length - 1 || (s.percentage > 0 && s.percentage === maxPct))
+        ? '<span class="bar-tooltip">' + s.percentage + '%</span>'
+        : '';
+      return (
+        '<div class="bar-col" title="' + s.date + ': ' + s.hadir + ' hadir (' + s.percentage + '%)">' +
+          '<div class="bar-pill-wrap">' +
+            '<div class="bar-pill ' + cls + '" style="height:' + hPx + 'px;">' + tooltip + '</div>' +
+          '</div>' +
+          '<span class="bar-label">' + escapeHtml(s.label) + '</span>' +
+        '</div>'
+      );
+    }).join('');
+  }
+
+  function renderKamarStats(kamarList) {
+    const el = document.getElementById('kamarStatsList');
+    if (!kamarList.length) {
+      el.innerHTML = '<div style="color:var(--text-muted); font-size:13px;">Belum ada data kamar. Tambahkan santri terlebih dahulu.</div>';
+      return;
+    }
+    el.innerHTML = kamarList.map(function (k) {
+      const done = k.hadir;
+      const badgeCls = k.belum === 0 && k.alpha === 0 ? 'badge-H' : (k.alpha > 0 ? 'badge-A' : 'badge-I');
+      return (
+        '<div class="mini-list-item">' +
+          '<div class="mini-item-left">' +
+            '<div class="avatar-circle" style="width:30px;height:30px;font-size:11px;background:var(--green-100);color:var(--green-800);">' + escapeHtml(getInitials(k.kamar)) + '</div>' +
+            '<div>' +
+              '<div class="mini-item-title">' + escapeHtml(k.kamar) + '</div>' +
+              '<div class="mini-item-sub">Izin: ' + k.izin + ' · Alpha: ' + k.alpha + ' · Belum: ' + k.belum + '</div>' +
+            '</div>' +
+          '</div>' +
+          '<span class="badge ' + badgeCls + '">' + done + '/' + k.total + ' H</span>' +
+        '</div>'
+      );
+    }).join('');
+  }
+
+  function renderRecentLogs(logs) {
+    const el = document.getElementById('recentLogsList');
+    if (!logs.length) {
+      el.innerHTML = '<div style="color:var(--text-muted); font-size:13px;">Belum ada aktivitas absensi tercatat.</div>';
+      return;
+    }
+    el.innerHTML = logs.map(function (item) {
+      const statusText = item.status === 'H' ? 'Hadir' : (item.status === 'I' ? 'Izin' : 'Alpha');
+      return (
+        '<div class="mini-list-item">' +
+          '<div class="mini-item-left">' +
+            '<div class="avatar-circle" style="width:34px;height:34px;font-size:12px;">' + escapeHtml(getInitials(item.nama)) + '</div>' +
+            '<div style="min-width:0;">' +
+              '<div class="mini-item-title">' + escapeHtml(item.nama) + '</div>' +
+              '<div class="mini-item-sub">' + escapeHtml(item.kamar) + ' · ' + escapeHtml(item.waktu || item.tanggal) + '</div>' +
+            '</div>' +
+          '</div>' +
+          '<span class="badge badge-' + escapeHtml(item.status) + '">' + statusText + ' (' + escapeHtml(item.status) + ')</span>' +
+        '</div>'
+      );
+    }).join('');
+  }
+
+  function renderGauge(pct, h, i, a) {
+    const totalArc = 283;
+    const offset = totalArc - Math.round((pct / 100) * totalArc);
+    document.getElementById('gaugeProgressPath').style.strokeDashoffset = offset;
+    document.getElementById('gaugePctText').textContent = pct + '%';
+    document.getElementById('lgH').textContent = h;
+    document.getElementById('lgI').textContent = i;
+    document.getElementById('lgA').textContent = a;
+  }
+
+  function startLiveClock() {
+    function tick() {
+      const now = new Date();
+      const hh = String(now.getHours()).padStart(2, '0');
+      const mm = String(now.getMinutes()).padStart(2, '0');
+      const ss = String(now.getSeconds()).padStart(2, '0');
+      const el = document.getElementById('liveClockDigits');
+      const dt = document.getElementById('liveClockDate');
+      if (el) el.textContent = hh + ':' + mm + ':' + ss;
+      if (dt) {
+        dt.textContent = now.toLocaleDateString('id-ID', {
+          weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'
+        });
+      }
+    }
+    tick();
+    setInterval(tick, 1000);
+  }
+
+  // ================= QR & BARCODE SCANNER (SHARED) =================
+  function toggleScanner(mode) {
+    if (STATE.scanners[mode]) {
+      stopScanner(mode);
+      return;
+    }
+    stopAllScanners();
+
+    const readerId = mode === 'absen' ? 'qrReaderAbsen' : (mode === 'izin' ? 'qrReaderIzin' : 'qrReaderAlpha');
+    const btnId = mode === 'absen' ? 'btnToggleAbsenCam' : (mode === 'izin' ? 'btnToggleIzinCam' : 'btnToggleAlphaCam');
+    const boxId = mode === 'izin' ? 'izinScannerBox' : (mode === 'alpha' ? 'alphaScannerBox' : null);
+
+    if (boxId) document.getElementById(boxId).classList.remove('hidden');
+
+    if (typeof Html5Qrcode === 'undefined') {
+      showToast('Library kamera QR belum termuat. Periksa koneksi internet.', 'error');
+      return;
+    }
+
+    const scanner = new Html5Qrcode(readerId);
+    STATE.scanners[mode] = scanner;
+    document.getElementById(btnId).textContent = 'Tutup Kamera';
+
+    const config = {
+      fps: 10,
+      qrbox: { width: 220, height: 220 },
+      aspectRatio: 1.33
+    };
+
+    scanner.start(
+      { facingMode: 'environment' },
+      config,
+      function onScanSuccess(decodedText) {
+        const now = Date.now();
+        if (STATE.lastScan.code === decodedText && (now - STATE.lastScan.time) < 2500) {
+          return; // Cegah double scan beruntun
+        }
+        STATE.lastScan = { code: decodedText, time: now };
+        handleDecodedScan(mode, decodedText);
+      },
+      function () {}
+    ).catch(function (err) {
+      showToast('Kamera tidak dapat diakses: ' + err, 'error');
+      stopScanner(mode);
+    });
+  }
+
+  function stopScanner(mode) {
+    const scanner = STATE.scanners[mode];
+    const btnId = mode === 'absen' ? 'btnToggleAbsenCam' : (mode === 'izin' ? 'btnToggleIzinCam' : 'btnToggleAlphaCam');
+    const boxId = mode === 'izin' ? 'izinScannerBox' : (mode === 'alpha' ? 'alphaScannerBox' : null);
+
+    document.getElementById(btnId).textContent = mode === 'absen' ? 'Buka Kamera' : 'Scan Kamera';
+    if (boxId) document.getElementById(boxId).classList.add('hidden');
+
+    if (scanner) {
+      STATE.scanners[mode] = null;
+      scanner.stop().then(function () {
+        scanner.clear();
+      }).catch(function () {});
+    }
+  }
+
+  function stopAllScanners() {
+    ['absen', 'izin', 'alpha'].forEach(function (m) {
+      if (STATE.scanners[m]) stopScanner(m);
+    });
+  }
+
+  function handleDecodedScan(mode, rawCode) {
+    const code = String(rawCode || '').trim();
+    if (!code) return;
+
+    if (mode === 'absen') {
+      processAbsenCode(code);
+    } else if (mode === 'izin') {
+      selectSantriByBarcode('izin', code);
+      stopScanner('izin');
+    } else if (mode === 'alpha') {
+      selectSantriByBarcode('alpha', code);
+      stopScanner('alpha');
+    }
+  }
+
+  function playBeep(isSuccess) {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.type = 'sine';
+      osc.frequency.value = isSuccess ? 880 : 280;
+      gain.gain.setValueAtTime(0.14, ctx.currentTime);
+      osc.start();
+      osc.stop(ctx.currentTime + (isSuccess ? 0.14 : 0.28));
+    } catch (e) {}
+  }
+
+  // ================= ABSEN QR ('H') =================
+  function handleManualAbsenSubmit(e) {
+    e.preventDefault();
+    const inp = document.getElementById('absenCodeInput');
+    const code = inp.value.trim();
+    if (!code) return;
+    inp.value = '';
+    inp.focus();
+    processAbsenCode(code);
+  }
+
+  function processAbsenCode(code) {
+    const tgl = document.getElementById('absenDateInput').value || getTodayIso();
+    const banner = document.getElementById('absenScanResult');
+    banner.className = 'scan-result-banner';
+    banner.innerHTML = '<span>Memproses absen untuk <b>' + escapeHtml(code) + '</b>...</span>';
+    banner.classList.remove('hidden');
+
+    callServer('submitAbsenQR', STATE.token, code, tgl)
+      .then(function (res) {
+        if (res && res.success) {
+          playBeep(true);
+          banner.className = 'scan-result-banner success';
+          banner.innerHTML =
+            '<div>' +
+              '<div style="font-weight:800; font-size:15px;">' + escapeHtml(res.santri.nama) + '</div>' +
+              '<div style="font-size:12.5px;">No: ' + escapeHtml(res.santri.no) + ' · Id YYS: <b>' + escapeHtml(res.santri.idYys) + '</b> · Kamar: <b>' + escapeHtml(res.santri.kamar) + '</b></div>' +
+            '</div>' +
+            '<span class="badge badge-H">H · ' + escapeHtml(res.waktu) + '</span>';
+          showToast(res.message, 'success');
+          loadAbsenLogs();
+        } else {
+          playBeep(false);
+          banner.className = 'scan-result-banner error';
+          banner.innerHTML = '<span>' + escapeHtml((res && res.message) || 'Gagal absen.') + '</span>';
+          showToast((res && res.message) || 'Gagal absen.', 'error');
+        }
+      })
+      .catch(function (err) {
+        playBeep(false);
+        banner.className = 'scan-result-banner error';
+        banner.innerHTML = '<span>' + escapeHtml(err.message) + '</span>';
+      });
+  }
+
+  function loadAbsenLogs() {
+    const tgl = document.getElementById('absenDateInput').value || getTodayIso();
+    callServer('getTodayAbsenLogs', STATE.token, tgl)
+      .then(function (rows) {
+        document.getElementById('absenTodayCount').textContent = rows.length + ' log';
+        const tbody = document.getElementById('absenLogsBody');
+        if (!rows.length) {
+          tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; color:var(--text-muted); padding:24px;">Belum ada scan absen pada tanggal ini.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = rows.map(function (r) {
+          return (
+            '<tr>' +
+              '<td>' + escapeHtml(r.waktu) + '</td>' +
+              '<td><b>' + escapeHtml(r.idYys) + '</b></td>' +
+              '<td>' + escapeHtml(r.nama) + '</td>' +
+              '<td>' + escapeHtml(r.kamar) + '</td>' +
+              '<td><span class="badge badge-' + escapeHtml(r.status) + '">' + escapeHtml(r.status) + '</span></td>' +
+            '</tr>'
+          );
+        }).join('');
+      })
+      .catch(function (err) {
+        showToast('Gagal memuat riwayat scan: ' + err.message, 'error');
+      });
+  }
+
+  // ================= REKAPITULASI =================
+  function setRekapMode(mode) {
+    STATE.rekapMode = mode;
+    document.getElementById('tabRekapTanggal').classList.toggle('active', mode === 'tanggal');
+    document.getElementById('tabRekapBulan').classList.toggle('active', mode === 'bulan');
+    document.getElementById('rekapTanggalGroup').classList.toggle('hidden', mode !== 'tanggal');
+    document.getElementById('rekapBulanGroup').classList.toggle('hidden', mode !== 'bulan');
+    loadRekapitulasi();
+  }
+
+  function debouncedLoadRekap() {
+    clearTimeout(STATE.rekapTimer);
+    STATE.rekapTimer = setTimeout(loadRekapitulasi, 260);
+  }
+
+  function loadRekapitulasi() {
+    const params = {
+      mode: STATE.rekapMode,
+      startDate: document.getElementById('rekapStartDate').value,
+      endDate: document.getElementById('rekapEndDate').value,
+      bulan: document.getElementById('rekapMonthInput').value,
+      kamar: document.getElementById('rekapKamarFilter').value,
+      status: document.getElementById('rekapStatusFilter').value,
+      search: document.getElementById('rekapSearchInput').value.trim()
+    };
+
+    callServer('getRekapitulasi', STATE.token, params)
+      .then(function (res) {
+        STATE.lastRekapData = res;
+        populateKamarSelect('rekapKamarFilter', res.kamarList || []);
+
+        document.getElementById('rekapSumSantri').textContent = res.summary.totalSantriFiltered;
+        document.getElementById('rekapSumH').textContent = res.summary.totalH;
+        document.getElementById('rekapSumI').textContent = res.summary.totalI;
+        document.getElementById('rekapSumA').textContent = res.summary.totalA;
+
+        renderRekapTable(res);
+      })
+      .catch(function (err) {
+        showToast('Gagal memuat rekapitulasi: ' + err.message, 'error');
+      });
+  }
+
+  function renderRekapTable(res) {
+    const thead = document.getElementById('rekapTableHead');
+    const tbody = document.getElementById('rekapTableBody');
+    const dates = res.dates || [];
+
+    let headHtml = '<tr><th>No</th><th>Id YYS</th><th>Nama</th><th>Kamar</th>';
+    dates.forEach(function (d) {
+      const shortLabel = res.mode === 'bulan' ? d.slice(8, 10) : d.slice(5);
+      headHtml += '<th style="text-align:center;" title="' + escapeHtml(d) + '">' + escapeHtml(shortLabel) + '</th>';
+    });
+    headHtml += '<th style="text-align:center;">H</th><th style="text-align:center;">I</th><th style="text-align:center;">A</th></tr>';
+    thead.innerHTML = headHtml;
+
+    if (!res.rows || !res.rows.length) {
+      tbody.innerHTML = '<tr><td colspan="' + (7 + dates.length) + '" style="text-align:center; color:var(--text-muted); padding:26px;">Tidak ada data sesuai filter.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = res.rows.map(function (r) {
+      let rowHtml =
+        '<tr>' +
+          '<td>' + escapeHtml(r.no) + '</td>' +
+          '<td><b>' + escapeHtml(r.idYys) + '</b></td>' +
+          '<td>' + escapeHtml(r.nama) + '</td>' +
+          '<td>' + escapeHtml(r.kamar) + '</td>';
+
+      dates.forEach(function (d) {
+        const st = r.statuses[d] || '';
+        const cls = st ? st : 'empty';
+        rowHtml += '<td class="code-cell"><span class="status-square ' + cls + '">' + (st || '-') + '</span></td>';
+      });
+
+      rowHtml +=
+        '<td class="code-cell" style="color:var(--green-800);">' + r.countH + '</td>' +
+        '<td class="code-cell" style="color:var(--amber-800);">' + r.countI + '</td>' +
+        '<td class="code-cell" style="color:var(--red-800);">' + r.countA + '</td>' +
+      '</tr>';
+      return rowHtml;
+    }).join('');
+  }
+
+  function exportRekapCSV() {
+    const res = STATE.lastRekapData;
+    if (!res || !res.rows || !res.rows.length) {
+      showToast('Tidak ada data untuk diexport.', 'error');
+      return;
+    }
+    const dates = res.dates || [];
+    const lines = [];
+    lines.push(['No', 'Id YYS', 'Nama', 'Kamar'].concat(dates).concat(['Total H', 'Total I', 'Total A']).join(','));
+
+    res.rows.forEach(function (r) {
+      const cols = [
+        csvEscape(r.no),
+        csvEscape(r.idYys),
+        csvEscape(r.nama),
+        csvEscape(r.kamar)
+      ];
+      dates.forEach(function (d) { cols.push(csvEscape(r.statuses[d] || '-')); });
+      cols.push(r.countH, r.countI, r.countA);
+      lines.push(cols.join(','));
+    });
+
+    const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'Rekap_Absensi_H_' + getTodayIso() + '.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  // ================= AUTOCOMPLETE & BARCODE LOOKUP (IZIN & ALPHA) =================
+  function loadSantriCache() {
+    return callServer('getSantriList', STATE.token)
+      .then(function (list) {
+        STATE.santriList = list || [];
+        return STATE.santriList;
+      })
+      .catch(function () { return []; });
+  }
+
+  function handleSantriAutocomplete(prefix, query) {
+    const listEl = document.getElementById(prefix + 'Autocomplete');
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) {
+      listEl.classList.add('hidden');
+      return;
+    }
+
+    const matches = STATE.santriList.filter(function (s) {
+      return s.idYys.toLowerCase().indexOf(q) !== -1 ||
+             s.nama.toLowerCase().indexOf(q) !== -1 ||
+             s.kamar.toLowerCase().indexOf(q) !== -1;
+    }).slice(0, 8);
+
+    if (!matches.length) {
+      listEl.innerHTML = '<div class="autocomplete-item" style="color:var(--text-muted);">Santri tidak ditemukan</div>';
+      listEl.classList.remove('hidden');
+      return;
+    }
+
+    listEl.innerHTML = matches.map(function (s) {
+      return (
+        '<div class="autocomplete-item" onclick="selectSantriForForm(\'' + prefix + '\', \'' + escapeAttr(s.idYys) + '\')">' +
+          '<div><b>' + escapeHtml(s.nama) + '</b><div style="font-size:11.5px;color:var(--text-muted);">' + escapeHtml(s.idYys) + '</div></div>' +
+          '<span class="badge badge-none">' + escapeHtml(s.kamar) + '</span>' +
+        '</div>'
+      );
+    }).join('');
+    listEl.classList.remove('hidden');
+  }
+
+  function handleBarcodeEnter(e, prefix) {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const val = e.target.value.trim();
+    if (!val) return;
+    selectSantriByBarcode(prefix, val);
+  }
+
+  function selectSantriByBarcode(prefix, code) {
+    const target = String(code || '').trim().toLowerCase();
+    const found = STATE.santriList.find(function (s) {
+      return s.idYys.toLowerCase() === target;
+    }) || STATE.santriList.find(function (s) {
+      return s.nama.toLowerCase().indexOf(target) !== -1;
+    });
+
+    if (found) {
+      playBeep(true);
+      selectSantriForForm(prefix, found.idYys);
+      showToast('Santri dipilih: ' + found.nama, 'success');
+    } else {
+      playBeep(false);
+      showToast('Santri dengan kode "' + code + '" tidak ditemukan.', 'error');
+    }
+  }
+
+  function selectSantriForForm(prefix, idYys) {
+    const s = STATE.santriList.find(function (x) { return x.idYys === idYys; });
+    if (!s) return;
+
+    document.getElementById(prefix + 'SelectedId').value = s.idYys;
+    document.getElementById(prefix + 'SearchSantri').value = s.idYys + ' — ' + s.nama;
+    document.getElementById(prefix + 'Autocomplete').classList.add('hidden');
+
+    document.getElementById(prefix + 'SelNama').textContent = s.nama + ' (No. ' + s.no + ')';
+    document.getElementById(prefix + 'SelMeta').textContent = 'Id YYS: ' + s.idYys + ' · Kamar: ' + s.kamar;
+    document.getElementById(prefix + 'SelectedCard').classList.remove('hidden');
+  }
+
+  // ================= PERIZINAN ('I') =================
+  function handleSavePerizinan(e) {
+    e.preventDefault();
+    const idYys = document.getElementById('izinSelectedId').value.trim();
+    if (!idYys) {
+      showToast('Pilih atau scan barcode santri terlebih dahulu.', 'error');
+      return;
+    }
+
+    const payload = {
+      idYys: idYys,
+      tanggalMulai: document.getElementById('izinTglMulai').value,
+      tanggalSelesai: document.getElementById('izinTglSelesai').value,
+      keterangan: document.getElementById('izinKeterangan').value.trim()
+    };
+
+    const btn = document.getElementById('btnSaveIzin');
+    btn.disabled = true;
+    callServer('savePerizinan', STATE.token, payload)
+      .then(function (res) {
+        btn.disabled = false;
+        if (res && res.success) {
+          showToast(res.message, 'success');
+          document.getElementById('izinSelectedId').value = '';
+          document.getElementById('izinSearchSantri').value = '';
+          document.getElementById('izinKeterangan').value = '';
+          document.getElementById('izinSelectedCard').classList.add('hidden');
+          loadPerizinan();
+        } else {
+          showToast((res && res.message) || 'Gagal menyimpan izin.', 'error');
+        }
+      })
+      .catch(function (err) {
+        btn.disabled = false;
+        showToast(err.message, 'error');
+      });
+  }
+
+  function clearIzinFilter() {
+    document.getElementById('izinFilterDate').value = '';
+    document.getElementById('izinTableSearch').value = '';
+    loadPerizinan();
+  }
+
+  function loadPerizinan() {
+    const filter = {
+      tanggal: document.getElementById('izinFilterDate').value,
+      search: document.getElementById('izinTableSearch').value.trim()
+    };
+
+    callServer('getPerizinanList', STATE.token, filter)
+      .then(function (rows) {
+        const tbody = document.getElementById('izinTableBody');
+        if (!rows.length) {
+          tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:var(--text-muted); padding:24px;">Belum ada data santri yang izin.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = rows.map(function (r) {
+          return (
+            '<tr>' +
+              '<td>' + escapeHtml(r.tanggal) + '</td>' +
+              '<td><b>' + escapeHtml(r.idYys) + '</b></td>' +
+              '<td>' + escapeHtml(r.nama) + '</td>' +
+              '<td>' + escapeHtml(r.kamar) + '</td>' +
+              '<td>' + escapeHtml(r.keterangan) + '</td>' +
+              '<td><button class="btn btn-danger-soft btn-sm" onclick="removePerizinan(\'' + escapeAttr(r.id) + '\')">Hapus</button></td>' +
+            '</tr>'
+          );
+        }).join('');
+      })
+      .catch(function (err) {
+        showToast('Gagal memuat perizinan: ' + err.message, 'error');
+      });
+  }
+
+  function removePerizinan(id) {
+    if (!confirm('Hapus data izin ini? Status "I" di rekap tanggal tersebut juga akan dibersihkan.')) return;
+    callServer('deletePerizinan', STATE.token, id)
+      .then(function (res) {
+        showToast(res.message, res.success ? 'success' : 'error');
+        loadPerizinan();
+      })
+      .catch(function (err) { showToast(err.message, 'error'); });
+  }
+
+  // ================= ALPHA ('A') =================
+  function handleSaveAlpha(e) {
+    e.preventDefault();
+    const idYys = document.getElementById('alphaSelectedId').value.trim();
+    if (!idYys) {
+      showToast('Pilih atau scan barcode santri terlebih dahulu.', 'error');
+      return;
+    }
+
+    const payload = {
+      idYys: idYys,
+      tanggal: document.getElementById('alphaTanggal').value,
+      keterangan: document.getElementById('alphaKeterangan').value.trim()
+    };
+
+    const btn = document.getElementById('btnSaveAlpha');
+    btn.disabled = true;
+    callServer('saveAlpha', STATE.token, payload)
+      .then(function (res) {
+        btn.disabled = false;
+        if (res && res.success) {
+          showToast(res.message, 'success');
+          document.getElementById('alphaSelectedId').value = '';
+          document.getElementById('alphaSearchSantri').value = '';
+          document.getElementById('alphaKeterangan').value = '';
+          document.getElementById('alphaSelectedCard').classList.add('hidden');
+          loadAlpha();
+        } else {
+          showToast((res && res.message) || 'Gagal menyimpan Alpha.', 'error');
+        }
+      })
+      .catch(function (err) {
+        btn.disabled = false;
+        showToast(err.message, 'error');
+      });
+  }
+
+  function clearAlphaFilter() {
+    document.getElementById('alphaFilterDate').value = '';
+    document.getElementById('alphaTableSearch').value = '';
+    loadAlpha();
+  }
+
+  function loadAlpha() {
+    const filter = {
+      tanggal: document.getElementById('alphaFilterDate').value,
+      search: document.getElementById('alphaTableSearch').value.trim()
+    };
+
+    callServer('getAlphaList', STATE.token, filter)
+      .then(function (rows) {
+        const tbody = document.getElementById('alphaTableBody');
+        if (!rows.length) {
+          tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:var(--text-muted); padding:24px;">Belum ada data santri yang Alpha.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = rows.map(function (r) {
+          return (
+            '<tr>' +
+              '<td>' + escapeHtml(r.tanggal) + '</td>' +
+              '<td><b>' + escapeHtml(r.idYys) + '</b></td>' +
+              '<td>' + escapeHtml(r.nama) + '</td>' +
+              '<td>' + escapeHtml(r.kamar) + '</td>' +
+              '<td>' + escapeHtml(r.keterangan) + '</td>' +
+              '<td><button class="btn btn-danger-soft btn-sm" onclick="removeAlpha(\'' + escapeAttr(r.id) + '\')">Hapus</button></td>' +
+            '</tr>'
+          );
+        }).join('');
+      })
+      .catch(function (err) {
+        showToast('Gagal memuat Alpha: ' + err.message, 'error');
+      });
+  }
+
+  function removeAlpha(id) {
+    if (!confirm('Hapus data Alpha ini? Status "A" di rekap tanggal tersebut juga akan dibersihkan.')) return;
+    callServer('deleteAlpha', STATE.token, id)
+      .then(function (res) {
+        showToast(res.message, res.success ? 'success' : 'error');
+        loadAlpha();
+      })
+      .catch(function (err) { showToast(err.message, 'error'); });
+  }
+
+  // ================= DATA SANTRI & QR GENERATOR =================
+  function loadSantriPage() {
+    loadSantriCache().then(function (list) {
+      const kamars = [];
+      const seen = {};
+      list.forEach(function (s) {
+        if (s.kamar && !seen[s.kamar]) {
+          seen[s.kamar] = true;
+          kamars.push(s.kamar);
+        }
+      });
+      populateKamarSelect('santriKamarFilter', kamars.sort());
+      renderSantriTable();
+    });
+  }
+
+  function renderSantriTable() {
+    const q = document.getElementById('santriSearchInput').value.trim().toLowerCase();
+    const kamar = document.getElementById('santriKamarFilter').value;
+    const tbody = document.getElementById('santriTableBody');
+
+    const filtered = STATE.santriList.filter(function (s) {
+      if (kamar && s.kamar !== kamar) return false;
+      if (q) {
+        const hay = (s.idYys + ' ' + s.nama + ' ' + s.kamar).toLowerCase();
+        if (hay.indexOf(q) === -1) return false;
+      }
+      return true;
+    });
+
+    if (!filtered.length) {
+      tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; color:var(--text-muted); padding:26px;">Belum ada data santri.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = filtered.map(function (s) {
+      return (
+        '<tr>' +
+          '<td>' + escapeHtml(s.no) + '</td>' +
+          '<td><b>' + escapeHtml(s.idYys) + '</b></td>' +
+          '<td>' + escapeHtml(s.nama) + '</td>' +
+          '<td><span class="badge badge-none">' + escapeHtml(s.kamar) + '</span></td>' +
+          '<td>' +
+            '<div style="display:flex; gap:6px;">' +
+              '<button class="btn btn-soft btn-sm" onclick="openQrSingleModal(\'' + escapeAttr(s.idYys) + '\')">QR</button>' +
+              '<button class="btn btn-outline btn-sm" onclick="openSantriModal(\'' + escapeAttr(s.idYys) + '\')">Edit</button>' +
+              '<button class="btn btn-danger-soft btn-sm" onclick="removeSantri(\'' + escapeAttr(s.idYys) + '\')">Hapus</button>' +
+            '</div>' +
+          '</td>' +
+        '</tr>'
+      );
+    }).join('');
+  }
+
+  function openSantriModal(editIdYys) {
+    document.getElementById('santriOriginalId').value = '';
+    document.getElementById('santriNoInput').value = '';
+    document.getElementById('santriIdInput').value = '';
+    document.getElementById('santriNamaInput').value = '';
+    document.getElementById('santriKamarInput').value = '';
+    document.getElementById('santriModalTitle').textContent = 'Tambah Santri';
+
+    if (editIdYys) {
+      const s = STATE.santriList.find(function (x) { return x.idYys === editIdYys; });
+      if (s) {
+        document.getElementById('santriModalTitle').textContent = 'Edit Santri';
+        document.getElementById('santriOriginalId').value = s.idYys;
+        document.getElementById('santriNoInput').value = s.no;
+        document.getElementById('santriIdInput').value = s.idYys;
+        document.getElementById('santriNamaInput').value = s.nama;
+        document.getElementById('santriKamarInput').value = s.kamar;
+      }
+    }
+    document.getElementById('santriModal').classList.remove('hidden');
+  }
+
+  function handleSaveSantri(e) {
+    e.preventDefault();
+    const payload = {
+      originalId: document.getElementById('santriOriginalId').value,
+      no: document.getElementById('santriNoInput').value,
+      idYys: document.getElementById('santriIdInput').value.trim(),
+      nama: document.getElementById('santriNamaInput').value.trim(),
+      kamar: document.getElementById('santriKamarInput').value.trim()
+    };
+    callServer('saveSantri', STATE.token, payload)
+      .then(function (res) {
+        showToast(res.message, res.success ? 'success' : 'error');
+        if (res.success) {
+          closeModal('santriModal');
+          loadSantriPage();
+        }
+      })
+      .catch(function (err) { showToast(err.message, 'error'); });
+  }
+
+  function removeSantri(idYys) {
+    if (!confirm('Hapus santri dengan Id YYS "' + idYys + '"?')) return;
+    callServer('deleteSantri', STATE.token, idYys)
+      .then(function (res) {
+        showToast(res.message, res.success ? 'success' : 'error');
+        loadSantriPage();
+      })
+      .catch(function (err) { showToast(err.message, 'error'); });
+  }
+
+  function openImportModal() {
+    document.getElementById('importTextArea').value = '';
+    document.getElementById('importModal').classList.remove('hidden');
+  }
+
+  function handleImportSantri() {
+    const raw = document.getElementById('importTextArea').value.trim();
+    if (!raw) return;
+    const lines = raw.split(/\r?\n/).filter(Boolean);
+    const rows = [];
+
+    lines.forEach(function (line) {
+      const parts = line.split(/[,\t;]/).map(function (p) { return p.trim(); });
+      if (parts.length >= 4) {
+        rows.push({ no: parts[0], idYys: parts[1], nama: parts[2], kamar: parts[3] });
+      } else if (parts.length === 3) {
+        rows.push({ idYys: parts[0], nama: parts[1], kamar: parts[2] });
+      }
+    });
+
+    callServer('importSantriBatch', STATE.token, rows)
+      .then(function (res) {
+        showToast(res.message, res.success ? 'success' : 'error');
+        if (res.success) {
+          closeModal('importModal');
+          loadSantriPage();
+        }
+      })
+      .catch(function (err) { showToast(err.message, 'error'); });
+  }
+
+  function openQrSingleModal(idYys) {
+    const s = STATE.santriList.find(function (x) { return x.idYys === idYys; });
+    if (!s) return;
+    renderQrCardsModal('Kartu QR — ' + s.nama, [s]);
+  }
+
+  function openQrBatchModal() {
+    if (!STATE.santriList.length) {
+      showToast('Data santri masih kosong.', 'error');
+      return;
+    }
+    renderQrCardsModal('Cetak Semua Kartu QR Santri', STATE.santriList);
+  }
+
+  function renderQrCardsModal(title, items) {
+    document.getElementById('qrModalTitle').textContent = title;
+    const container = document.getElementById('qrModalContainer');
+    container.innerHTML = '';
+
+    items.forEach(function (s, idx) {
+      const card = document.createElement('div');
+      card.className = 'qr-card-item';
+      const qrDivId = 'qr_gen_' + idx;
+      card.innerHTML =
+        '<div style="font-size:11px;font-weight:700;color:var(--green-800);">ABSENSI H · KAMTIB</div>' +
+        '<div id="' + qrDivId + '" class="qr-box"></div>' +
+        '<div style="font-weight:800;font-size:13px;">' + escapeHtml(s.nama) + '</div>' +
+        '<div style="font-size:11.5px;color:var(--text-secondary);">' + escapeHtml(s.idYys) + ' · ' + escapeHtml(s.kamar) + '</div>';
+      container.appendChild(card);
+
+      if (typeof QRCode !== 'undefined') {
+        new QRCode(document.getElementById(qrDivId), {
+          text: s.idYys,
+          width: 118,
+          height: 118
+        });
+      }
+    });
+
+    document.getElementById('qrModal').classList.remove('hidden');
+  }
+
+  function printQrModal() {
+    const content = document.getElementById('qrModalContainer').innerHTML;
+    const win = window.open('', '_blank', 'width=820,height=650');
+    win.document.write(
+      '<html><head><title>Cetak Kartu QR Santri</title>' +
+      '<style>body{font-family:sans-serif;padding:18px;} .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;} .qr-card-item{border:1px solid #ccc;border-radius:10px;padding:12px;text-align:center;page-break-inside:avoid;} .qr-box{display:flex;justify-content:center;margin:8px 0;}</style>' +
+      '</head><body><div class="grid">' + content + '</div></body></html>'
+    );
+    win.document.close();
+    setTimeout(function () { win.print(); }, 300);
+  }
+
+  // ================= PENGATURAN & USERS =================
+  function runSetupFromSettings() {
+    callServer('setupDatabaseFromClient', STATE.token)
+      .then(function (res) {
+        STATE.spreadsheetUrl = res.spreadsheetUrl || STATE.spreadsheetUrl;
+        showToast(res.message, 'success');
+      })
+      .catch(function (err) { showToast(err.message, 'error'); });
+  }
+
+  function runSeedSample() {
+    callServer('seedSampleData', STATE.token)
+      .then(function (res) {
+        showToast(res.message, res.success ? 'success' : 'error');
+        loadSantriCache();
+      })
+      .catch(function (err) { showToast(err.message, 'error'); });
+  }
+
+  function loadUsersPage() {
+    callServer('getUsersList', STATE.token)
+      .then(function (users) {
+        const tbody = document.getElementById('usersTableBody');
+        tbody.innerHTML = users.map(function (u) {
+          return (
+            '<tr>' +
+              '<td><b>' + escapeHtml(u.username) + '</b></td>' +
+              '<td>' + escapeHtml(u.nama) + '</td>' +
+              '<td>' + escapeHtml(u.jabatan) + '</td>' +
+              '<td><span class="badge badge-H">' + escapeHtml(u.status) + '</span></td>' +
+            '</tr>'
+          );
+        }).join('');
+      })
+      .catch(function (err) { showToast(err.message, 'error'); });
+  }
+
+  function openUserModal() {
+    document.getElementById('userUsernameInput').value = '';
+    document.getElementById('userPasswordInput').value = '';
+    document.getElementById('userNamaInput').value = '';
+    document.getElementById('userModal').classList.remove('hidden');
+  }
+
+  function handleSaveUser(e) {
+    e.preventDefault();
+    const payload = {
+      username: document.getElementById('userUsernameInput').value.trim(),
+      password: document.getElementById('userPasswordInput').value,
+      nama: document.getElementById('userNamaInput').value.trim(),
+      jabatan: document.getElementById('userJabatanInput').value.trim(),
+      status: 'Aktif'
+    };
+    callServer('saveUser', STATE.token, payload)
+      .then(function (res) {
+        showToast(res.message, res.success ? 'success' : 'error');
+        if (res.success) {
+          closeModal('userModal');
+          loadUsersPage();
+        }
+      })
+      .catch(function (err) { showToast(err.message, 'error'); });
+  }
+
+  // ================= HELPERS =================
+  function closeModal(id) {
+    document.getElementById(id).classList.add('hidden');
+  }
+
+  function populateKamarSelect(selectId, kamarList) {
+    const sel = document.getElementById(selectId);
+    const current = sel.value;
+    sel.innerHTML = '<option value="">Semua Kamar</option>' +
+      kamarList.map(function (k) {
+        return '<option value="' + escapeAttr(k) + '">' + escapeHtml(k) + '</option>';
+      }).join('');
+    if (kamarList.indexOf(current) !== -1) sel.value = current;
+  }
+
+  function showToast(msg, type) {
+    const container = document.getElementById('toastContainer');
+    const el = document.createElement('div');
+    el.className = 'toast ' + (type || 'success');
+    el.textContent = msg;
+    container.appendChild(el);
+    setTimeout(function () {
+      el.remove();
+    }, 3600);
+  }
+
+  function getInitials(str) {
+    const parts = String(str || '').trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return 'H';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return (parts[0][0] + parts[1][0]).toUpperCase();
+  }
+
+  function formatIndoDate(isoStr) {
+    if (!isoStr) return '—';
+    const d = new Date(isoStr + 'T00:00:00');
+    if (isNaN(d.getTime())) return isoStr;
+    return d.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  }
+
+  function escapeHtml(s) {
+    return String(s === null || s === undefined ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function escapeAttr(s) {
+    return String(s === null || s === undefined ? '' : s)
+      .replace(/\\/g, '\\\\')
+      .replace(/'/g, "\\'")
+      .replace(/"/g, '&quot;');
+  }
+
+  function csvEscape(val) {
+    const str = String(val === null || val === undefined ? '' : val);
+    if (/[",\n]/.test(str)) {
+      return '"' + str.replace(/"/g, '""') + '"';
+    }
+    return str;
+  }
+</script>
