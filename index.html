@@ -1,174 +1,979 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="id">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
-  <title>Absen Santri (QR Code)</title>
-  <script src="https://unpkg.com/html5-qrcode"></script>
-  <style>
-    * { box-sizing: border-box; }
-    body {
-      font-family: system-ui, -apple-system, sans-serif;
-      background: #f1f5f9;
-      color: #0f172a;
-      margin: 0;
-      padding: 16px;
-    }
-    .card {
-      max-width: 480px;
-      margin: 0 auto;
-      background: #fff;
-      border-radius: 16px;
-      padding: 20px;
-      box-shadow: 0 4px 20px rgba(15, 23, 42, 0.06);
-    }
-    h1 { margin: 0 0 6px; font-size: 22px; }
-    p.sub { margin: 0 0 16px; font-size: 13px; color: #475569; }
-    .controls { display: flex; gap: 8px; margin-bottom: 12px; }
-    input, button {
-      font-size: 14px;
-      padding: 10px 12px;
-      border-radius: 10px;
-      border: 1px solid #cbd5e1;
-    }
-    input { flex: 1; }
-    button {
-      background: #145335;
-      color: #fff;
-      border: 0;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    button.secondary { background: #334155; }
-    #reader {
-      width: 100%;
-      min-height: 240px;
-      background: #0f172a;
-      border-radius: 12px;
-      overflow: hidden;
-      margin-bottom: 12px;
-    }
-    #status {
-      margin-top: 12px;
-      padding: 10px 12px;
-      border-radius: 10px;
-      font-size: 13px;
-      display: none;
-    }
-    #status.ok { display: block; background: #dcfce7; color: #166534; }
-    #status.err { display: block; background: #fee2e2; color: #991b1b; }
-    #status.info { display: block; background: #e2e8f0; color: #1e293b; }
-  </style>
+  <meta charset="UTF-8" />
+  <title>Absensi H — Monitoring Santri Kamtib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <?!= include('Styles'); ?>
 </head>
 <body>
-  <div class="card">
-    <h1>Absen Santri (QR Code)</h1>
-    <p class="sub">Scan QR kartu santri. Status otomatis tercatat <b>H</b> di Rekapitulasi.</p>
 
-    <div class="controls">
-      <input id="tanggal" type="date" />
-      <button id="btnKamera" type="button" class="secondary">Buka Kamera</button>
+  <!-- ==================== HALAMAN LOGIN ==================== -->
+  <section id="loginView" class="login-wrapper">
+    <div class="login-card">
+      <div class="login-hero">
+        <div class="login-brand">
+          <div class="brand-mark">H</div>
+          <span>Absensi H</span>
+        </div>
+
+        <div class="login-hero-body">
+          <h1>Monitoring Kepulangan Santri Asrama</h1>
+          <p>
+            Sistem absensi terpadu bagian Keamanan &amp; Ketertiban (Kamtib) untuk memantau santri yang sudah kembali ke asrama, izin, maupun terlambat (Alpha) secara real-time di Google Spreadsheet.
+          </p>
+          <div class="login-feature-pills">
+            <span>Scan QR &amp; Barcode</span>
+            <span>Rekap Tanggal &amp; Bulan</span>
+            <span>Sync Google Sheets</span>
+          </div>
+        </div>
+
+        <div style="font-size:12px; color:rgba(255,255,255,0.68);">
+          Bagian Keamanan &amp; Ketertiban (Kamtib)
+        </div>
+      </div>
+
+      <div class="login-form-pane">
+        <h2>Masuk Pengurus</h2>
+        <p class="sub">Silakan login menggunakan akun Kamtib yang terdaftar di Spreadsheet.</p>
+
+        <div id="loginError" class="alert-error hidden"></div>
+
+        <form id="loginForm" onsubmit="handleLogin(event)">
+          <div class="form-group">
+            <label class="form-label" for="loginUsername">Username</label>
+            <input id="loginUsername" type="text" class="input-box" placeholder="Masukkan username" autocomplete="username" required />
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="loginPassword">Password</label>
+            <div class="password-wrap">
+              <input id="loginPassword" type="password" class="input-box" placeholder="Masukkan password" autocomplete="current-password" required />
+              <button type="button" class="toggle-pass-btn" onclick="togglePasswordVisibility()">Lihat</button>
+            </div>
+          </div>
+
+          <button id="loginSubmitBtn" type="submit" class="btn btn-primary btn-block" style="margin-top:8px;">
+            Masuk ke Dashboard
+          </button>
+        </form>
+
+        <div class="login-hint">
+          <span>Default awal: <b>admin</b> / <b>kamtib123</b></span>
+          <button type="button" class="btn btn-soft btn-sm" onclick="initDatabaseFirstTime()">Setup Sheet</button>
+        </div>
+      </div>
     </div>
+  </section>
 
-    <div id="reader"></div>
+  <!-- ==================== APLIKASI UTAMA ==================== -->
+  <div id="appShell" class="app-shell hidden">
 
-    <div class="controls">
-      <input id="idYys" placeholder="Scan USB / ketik Id YYS lalu Enter" />
-      <button id="btnKirim" type="button">Absen (H)</button>
-    </div>
+    <!-- SIDEBAR -->
+    <aside id="sidebar" class="sidebar">
+      <div>
+        <div class="sidebar-top-brand">
+          <div class="sidebar-brand-left">
+            <div class="brand-mark dark">H</div>
+            <span class="sidebar-brand-title">Absensi H</span>
+          </div>
+          <button class="icon-circle-btn mobile-menu-btn" onclick="toggleSidebar(false)" title="Tutup">✕</button>
+        </div>
 
-    <div id="status"></div>
+        <div class="nav-section-label">Menu</div>
+        <ul class="nav-list">
+          <li class="nav-item active" data-page="dashboard" onclick="navigateTo('dashboard')">
+            <span class="nav-item-left">
+              <span class="nav-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+              </span>
+              <span>Dashboard</span>
+            </span>
+          </li>
+
+          <li class="nav-item" data-page="absen" onclick="navigateTo('absen')">
+            <span class="nav-item-left">
+              <span class="nav-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><rect x="7" y="7" width="4" height="4"/><rect x="13" y="7" width="4" height="4"/><rect x="7" y="13" width="4" height="4"/><path d="M13 13h4v4h-4z"/></svg>
+              </span>
+              <span>Absen QR</span>
+            </span>
+            <span id="navBadgeBelum" class="nav-badge hidden">0</span>
+          </li>
+
+          <li class="nav-item" data-page="rekap" onclick="navigateTo('rekap')">
+            <span class="nav-item-left">
+              <span class="nav-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 16v-4"/><path d="M12 16V8"/><path d="M17 16v-6"/></svg>
+              </span>
+              <span>Rekapitulasi</span>
+            </span>
+          </li>
+
+          <li class="nav-item" data-page="perizinan" onclick="navigateTo('perizinan')">
+            <span class="nav-item-left">
+              <span class="nav-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M9 15l2 2 4-4"/></svg>
+              </span>
+              <span>Perizinan (I)</span>
+            </span>
+          </li>
+
+          <li class="nav-item" data-page="alpha" onclick="navigateTo('alpha')">
+            <span class="nav-item-left">
+              <span class="nav-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
+              </span>
+              <span>Alpha (A)</span>
+            </span>
+          </li>
+
+          <li class="nav-item" data-page="santri" onclick="navigateTo('santri')">
+            <span class="nav-item-left">
+              <span class="nav-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+              </span>
+              <span>Data Santri</span>
+            </span>
+          </li>
+        </ul>
+
+        <div class="nav-section-label" style="margin-top:16px;">General</div>
+        <ul class="nav-list">
+          <li class="nav-item" data-page="pengaturan" onclick="navigateTo('pengaturan')">
+            <span class="nav-item-left">
+              <span class="nav-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              </span>
+              <span>Pengaturan</span>
+            </span>
+          </li>
+
+          <li class="nav-item" onclick="handleLogout()">
+            <span class="nav-item-left">
+              <span class="nav-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+              </span>
+              <span>Logout</span>
+            </span>
+          </li>
+        </ul>
+      </div>
+
+      <div class="sidebar-promo-card">
+        <h4>Database Sheets</h4>
+        <p>Pantau langsung sheet Santri &amp; Rekapitulasi Kamtib.</p>
+        <button class="btn" onclick="openSpreadsheetLink()">Buka Spreadsheet</button>
+      </div>
+    </aside>
+
+    <!-- MAIN WORKSPACE -->
+    <main class="main-area">
+      <!-- TOPBAR -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="mobile-menu-btn" onclick="toggleSidebar(true)" title="Menu">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div class="global-search">
+            <span class="search-icon">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            </span>
+            <input id="globalSearchInput" type="text" placeholder="Cari nama santri, Id YYS, atau kamar..." oninput="handleGlobalSearch(this.value)" />
+            <span class="kbd-shortcut">⌘F</span>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <button class="icon-circle-btn" onclick="refreshCurrentPage()" title="Muat Ulang Data">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+          <button class="icon-circle-btn" onclick="navigateTo('absen')" title="Scan QR Absen">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/></svg>
+          </button>
+          <div class="user-pill">
+            <div id="topbarAvatar" class="avatar-circle">PK</div>
+            <div class="user-meta">
+              <div id="topbarUserName" class="u-name">Pengurus Kamtib</div>
+              <div id="topbarUserRole" class="u-role">Kamtib</div>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <!-- ==================== VIEW 1: DASHBOARD ==================== -->
+      <section id="page-dashboard" class="page-section">
+        <div class="page-header">
+          <div>
+            <h1>Dashboard</h1>
+            <p>Pantau kepulangan santri, jumlah kamar, izin, dan keterlambatan asrama dengan mudah.</p>
+          </div>
+          <div class="page-actions">
+            <input id="dashDateInput" type="date" class="input-box" style="width:auto; border-radius:999px; padding:8px 14px;" onchange="loadDashboard()" />
+            <button class="btn btn-primary" onclick="navigateTo('absen')">+ Scan Absen QR</button>
+            <button class="btn btn-outline" onclick="navigateTo('rekap')">Lihat Rekap</button>
+          </div>
+        </div>
+
+        <!-- 4 KPI CARDS (Donezo Style) -->
+        <div class="kpi-grid" style="margin-top:16px;">
+          <div class="kpi-card hero">
+            <div class="kpi-top">
+              <span class="kpi-title">Jumlah Santri</span>
+              <button class="kpi-arrow-btn" onclick="navigateTo('santri')" title="Lihat Data Santri">↗</button>
+            </div>
+            <div id="kpiTotalSantri" class="kpi-value">0</div>
+            <div class="kpi-foot">
+              <span class="kpi-chip">Database Aktif</span>
+              <span>Terdaftar di asrama</span>
+            </div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-top">
+              <span class="kpi-title">Jumlah Kamar</span>
+              <button class="kpi-arrow-btn" onclick="navigateTo('santri')" title="Lihat Kamar">↗</button>
+            </div>
+            <div id="kpiTotalKamar" class="kpi-value">0</div>
+            <div class="kpi-foot">
+              <span class="kpi-chip">Asrama</span>
+              <span>Total kamar terdata</span>
+            </div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-top">
+              <span class="kpi-title">Sudah Kembali (H)</span>
+              <button class="kpi-arrow-btn" onclick="navigateTo('absen')" title="Buka Absen QR">↗</button>
+            </div>
+            <div id="kpiHadir" class="kpi-value">0</div>
+            <div class="kpi-foot">
+              <span id="kpiHadirPctChip" class="kpi-chip">0%</span>
+              <span>Tercatat hadir tanggal ini</span>
+            </div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-top">
+              <span class="kpi-title">Belum Kembali / I &amp; A</span>
+              <button class="kpi-arrow-btn" onclick="navigateTo('alpha')" title="Kelola Alpha">↗</button>
+            </div>
+            <div id="kpiBelum" class="kpi-value">0</div>
+            <div class="kpi-foot">
+              <span id="kpiIzinAlphaDetail" class="kpi-chip" style="background:var(--amber-100); color:var(--amber-800);">I: 0 · A: 0</span>
+              <span>Belum scan kembali</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- MIDDLE BENTO GRID -->
+        <div class="bento-grid-mid" style="margin-top:16px;">
+          <!-- Statistik 7 Hari -->
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Statistik Kepulangan (7 Hari)</div>
+                <div class="card-subtitle">Persentase santri kembali ke asrama</div>
+              </div>
+              <span class="badge badge-H">Target 100%</span>
+            </div>
+            <div id="weeklyBarChart" class="bar-chart-wrap"></div>
+          </div>
+
+          <!-- Highlight Kamtib -->
+          <div class="card">
+            <div class="kamtib-highlight">
+              <div>
+                <div class="card-title" style="margin-bottom:10px;">Tugas Kamtib Hari Ini</div>
+                <div class="big-heading">Pastikan Seluruh Santri Sudah Scan QR Kembali</div>
+                <p id="dashReminderSub" class="card-subtitle" style="margin-top:8px;">
+                  Tanggal aktif: —
+                </p>
+              </div>
+              <div style="display:flex; flex-direction:column; gap:8px;">
+                <button class="btn btn-primary" onclick="navigateTo('absen')">Mulai Scan QR Sekarang</button>
+                <div style="display:flex; gap:8px;">
+                  <button class="btn btn-outline btn-sm" style="flex:1;" onclick="navigateTo('perizinan')">Input Izin (I)</button>
+                  <button class="btn btn-outline btn-sm" style="flex:1;" onclick="navigateTo('alpha')">Input Alpha (A)</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Ringkasan Kamar -->
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Status Per Kamar</div>
+                <div class="card-subtitle">Hadir vs total per kamar</div>
+              </div>
+              <button class="btn btn-outline btn-sm" onclick="navigateTo('rekap')">Detail</button>
+            </div>
+            <div id="kamarStatsList" class="mini-list" style="max-height:200px; overflow-y:auto;"></div>
+          </div>
+        </div>
+
+        <!-- BOTTOM BENTO GRID -->
+        <div class="bento-grid-bot" style="margin-top:16px;">
+          <!-- Aktivitas Terbaru -->
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Aktivitas Absensi Terbaru</div>
+                <div class="card-subtitle">Scan QR, Perizinan, dan Alpha terkini</div>
+              </div>
+              <button class="btn btn-outline btn-sm" onclick="navigateTo('rekap')">Lihat Semua</button>
+            </div>
+            <div id="recentLogsList" class="mini-list"></div>
+          </div>
+
+          <!-- Gauge Progress Kembali -->
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">Progres Kepulangan</div>
+            </div>
+            <div class="gauge-box">
+              <div class="gauge-svg-wrap">
+                <svg viewBox="0 0 220 120" width="210" height="115">
+                  <defs>
+                    <pattern id="diagHatch" width="8" height="8" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse">
+                      <line x1="0" y1="0" x2="0" y2="8" stroke="#CBD5D0" stroke-width="3" />
+                    </pattern>
+                  </defs>
+                  <path d="M 20 105 A 90 90 0 0 1 200 105" fill="none" stroke="url(#diagHatch)" stroke-width="22" stroke-linecap="round" />
+                  <path id="gaugeProgressPath" d="M 20 105 A 90 90 0 0 1 200 105" fill="none" stroke="#145335" stroke-width="22" stroke-linecap="round" stroke-dasharray="283" stroke-dashoffset="283" style="transition: stroke-dashoffset 0.6s ease;" />
+                </svg>
+                <div class="gauge-center">
+                  <div id="gaugePctText" class="pct">0%</div>
+                  <div class="lbl">Sudah Kembali</div>
+                </div>
+              </div>
+              <div class="gauge-legend">
+                <span class="legend-dot"><span class="dot" style="background:#145335;"></span> Hadir (<b id="lgH">0</b>)</span>
+                <span class="legend-dot"><span class="dot" style="background:#D97706;"></span> Izin (<b id="lgI">0</b>)</span>
+                <span class="legend-dot"><span class="dot" style="background:#DC2626;"></span> Alpha (<b id="lgA">0</b>)</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Dark Clock Card (Time Tracker style) -->
+          <div class="card dark-clock-card">
+            <div>
+              <div style="font-size:14px; font-weight:600; color:rgba(255,255,255,0.86);">Jam Pos Kamtib</div>
+              <div id="liveClockDigits" class="clock-digits">00:00:00</div>
+              <div id="liveClockDate" class="clock-date">—</div>
+            </div>
+            <div style="display:flex; gap:10px; margin-top:16px;">
+              <button class="btn btn-sm" style="background:rgba(255,255,255,0.16); color:#fff; flex:1;" onclick="loadDashboard()">Refresh</button>
+              <button class="btn btn-sm" style="background:#258556; color:#fff; flex:1;" onclick="navigateTo('absen')">Scan QR</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 2: ABSEN QR ==================== -->
+      <section id="page-absen" class="page-section hidden">
+        <div class="page-header">
+          <div>
+            <h1>Absen Santri (QR Code)</h1>
+            <p>Scan QR Code kartu santri saat kembali ke asrama. Status otomatis tercatat <b>H</b> di Rekapitulasi.</p>
+          </div>
+          <div class="page-actions">
+            <input id="absenDateInput" type="date" class="input-box" style="width:auto; border-radius:999px; padding:8px 14px;" onchange="loadAbsenLogs()" />
+          </div>
+        </div>
+
+        <div class="two-col-grid" style="margin-top:16px;">
+          <!-- Scanner Card -->
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Pemindai QR Code</div>
+                <div class="card-subtitle">Gunakan kamera atau scanner barcode USB</div>
+              </div>
+              <button id="btnToggleAbsenCam" class="btn btn-primary btn-sm" onclick="toggleScanner('absen')">Buka Kamera</button>
+            </div>
+
+            <div class="scanner-box">
+              <div id="qrReaderAbsen" class="qr-reader-el">
+                Kamera belum aktif. Klik "Buka Kamera" atau gunakan input Id YYS di bawah.
+              </div>
+            </div>
+
+            <form onsubmit="handleManualAbsenSubmit(event)" style="display:flex; gap:8px;">
+              <input id="absenCodeInput" type="text" class="input-box" placeholder="Scan USB / ketik Id YYS lalu Enter..." autofocus />
+              <button type="submit" class="btn btn-primary">Absen (H)</button>
+            </form>
+
+            <div id="absenScanResult" class="scan-result-banner hidden"></div>
+          </div>
+
+          <!-- Riwayat Scan Hari Ini -->
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Riwayat Scan Hari Ini</div>
+                <div class="card-subtitle">Santri yang sudah scan kembali ke asrama</div>
+              </div>
+              <span id="absenTodayCount" class="badge badge-H">0 scan</span>
+            </div>
+
+            <div class="table-wrap" style="max-height:460px; overflow-y:auto;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Waktu</th>
+                    <th>Id YYS</th>
+                    <th>Nama</th>
+                    <th>Kamar</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="absenLogsBody">
+                  <tr><td colspan="5" style="text-align:center; color:var(--text-muted); padding:24px;">Memuat data...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 3: REKAPITULASI ==================== -->
+      <section id="page-rekap" class="page-section hidden">
+        <div class="page-header">
+          <div>
+            <h1>Rekapitulasi Absensi</h1>
+            <p>Filter rekapan absensi santri per tanggal atau per bulan. Kode: <b>H</b> = Hadir, <b>I</b> = Izin, <b>A</b> = Alpha.</p>
+          </div>
+          <div class="page-actions">
+            <button class="btn btn-outline" onclick="exportRekapCSV()">Export CSV</button>
+            <button class="btn btn-primary" onclick="window.print()">Cetak Rekap</button>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px;">
+          <div class="filter-bar">
+            <div class="filter-item" style="min-width:auto;">
+              <label>Mode Filter</label>
+              <div class="segmented-tabs">
+                <button id="tabRekapTanggal" class="seg-btn active" onclick="setRekapMode('tanggal')">Per Tanggal</button>
+                <button id="tabRekapBulan" class="seg-btn" onclick="setRekapMode('bulan')">Per Bulan</button>
+              </div>
+            </div>
+
+            <div id="rekapTanggalGroup" style="display:flex; gap:10px; flex-wrap:wrap;">
+              <div class="filter-item">
+                <label>Dari Tanggal</label>
+                <input id="rekapStartDate" type="date" class="input-box" onchange="loadRekapitulasi()" />
+              </div>
+              <div class="filter-item">
+                <label>Sampai Tanggal</label>
+                <input id="rekapEndDate" type="date" class="input-box" onchange="loadRekapitulasi()" />
+              </div>
+            </div>
+
+            <div id="rekapBulanGroup" class="filter-item hidden">
+              <label>Pilih Bulan</label>
+              <input id="rekapMonthInput" type="month" class="input-box" onchange="loadRekapitulasi()" />
+            </div>
+
+            <div class="filter-item">
+              <label>Kamar</label>
+              <select id="rekapKamarFilter" class="input-box" onchange="loadRekapitulasi()">
+                <option value="">Semua Kamar</option>
+              </select>
+            </div>
+
+            <div class="filter-item">
+              <label>Status</label>
+              <select id="rekapStatusFilter" class="input-box" onchange="loadRekapitulasi()">
+                <option value="">Semua Status</option>
+                <option value="H">H (Hadir)</option>
+                <option value="I">I (Izin)</option>
+                <option value="A">A (Alpha)</option>
+                <option value="BELUM">Belum Tercatat</option>
+              </select>
+            </div>
+
+            <div class="filter-item" style="flex:1; min-width:180px;">
+              <label>Cari Santri</label>
+              <input id="rekapSearchInput" type="text" class="input-box" placeholder="Nama / Id YYS..." oninput="debouncedLoadRekap()" />
+            </div>
+          </div>
+
+          <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:14px;">
+            <span class="badge badge-none">Santri: <b id="rekapSumSantri" style="margin-left:4px;">0</b></span>
+            <span class="badge badge-H">Total H: <b id="rekapSumH" style="margin-left:4px;">0</b></span>
+            <span class="badge badge-I">Total I: <b id="rekapSumI" style="margin-left:4px;">0</b></span>
+            <span class="badge badge-A">Total A: <b id="rekapSumA" style="margin-left:4px;">0</b></span>
+          </div>
+
+          <div class="table-wrap">
+            <table id="rekapTable">
+              <thead id="rekapTableHead"></thead>
+              <tbody id="rekapTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 4: PERIZINAN ==================== -->
+      <section id="page-perizinan" class="page-section hidden">
+        <div class="page-header">
+          <div>
+            <h1>Perizinan Santri (I)</h1>
+            <p>Input santri yang izin melalui pencarian atau scan barcode/QR. Otomatis tertulis <b>"I"</b> di Rekapitulasi.</p>
+          </div>
+        </div>
+
+        <div class="two-col-grid" style="margin-top:16px;">
+          <!-- Form Input Izin -->
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Input Santri Izin</div>
+                <div class="card-subtitle">Scan barcode/QR atau ketik Id YYS / Nama</div>
+              </div>
+              <button id="btnToggleIzinCam" class="btn btn-soft btn-sm" onclick="toggleScanner('izin')">Scan Kamera</button>
+            </div>
+
+            <div id="izinScannerBox" class="scanner-box hidden">
+              <div id="qrReaderIzin" class="qr-reader-el" style="min-height:190px;"></div>
+            </div>
+
+            <form onsubmit="handleSavePerizinan(event)">
+              <div class="form-group autocomplete-wrap">
+                <label class="form-label">Cari Santri (Scan Barcode / Id YYS / Nama)</label>
+                <input id="izinSearchSantri" type="text" class="input-box" placeholder="Scan barcode atau ketik nama / Id YYS..." oninput="handleSantriAutocomplete('izin', this.value)" onkeydown="handleBarcodeEnter(event, 'izin')" autocomplete="off" />
+                <div id="izinAutocomplete" class="autocomplete-list hidden"></div>
+              </div>
+
+              <div id="izinSelectedCard" class="scan-result-banner success hidden" style="margin-bottom:14px; margin-top:0;">
+                <div>
+                  <div id="izinSelNama" style="font-weight:700;">—</div>
+                  <div id="izinSelMeta" style="font-size:12px;">Id YYS: — · Kamar: —</div>
+                </div>
+                <span class="badge badge-I">Izin (I)</span>
+              </div>
+
+              <input id="izinSelectedId" type="hidden" />
+
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                <div class="form-group">
+                  <label class="form-label">Tanggal Mulai</label>
+                  <input id="izinTglMulai" type="date" class="input-box" required />
+                </div>
+                <div class="form-group">
+                  <label class="form-label">Tanggal Selesai</label>
+                  <input id="izinTglSelesai" type="date" class="input-box" required />
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label">Keterangan Izin</label>
+                <textarea id="izinKeterangan" class="input-box" rows="2" placeholder="Contoh: Izin pulang acara keluarga / sakit..." required></textarea>
+              </div>
+
+              <button id="btnSaveIzin" type="submit" class="btn btn-primary btn-block">Simpan Perizinan (Tulis "I")</button>
+            </form>
+          </div>
+
+          <!-- Tabel Data Santri Izin -->
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Data Santri yang Izin</div>
+                <div class="card-subtitle">Daftar izin tercatat di Spreadsheet</div>
+              </div>
+              <div style="display:flex; gap:8px;">
+                <input id="izinFilterDate" type="date" class="input-box" style="width:auto; padding:6px 10px;" onchange="loadPerizinan()" />
+                <button class="btn btn-outline btn-sm" onclick="clearIzinFilter()">Semua</button>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <input id="izinTableSearch" type="text" class="input-box" placeholder="Cari data izin (Id YYS / Nama / Kamar)..." oninput="loadPerizinan()" />
+            </div>
+
+            <div class="table-wrap" style="max-height:420px; overflow-y:auto;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Tanggal</th>
+                    <th>Id YYS</th>
+                    <th>Nama</th>
+                    <th>Kamar</th>
+                    <th>Keterangan</th>
+                    <th>Aksi</th>
+                  </tr>
+                </thead>
+                <tbody id="izinTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 5: ALPHA ==================== -->
+      <section id="page-alpha" class="page-section hidden">
+        <div class="page-header">
+          <div>
+            <h1>Alpha — Terlambat Tanpa Alasan (A)</h1>
+            <p>Input santri yang terlambat kembali ke asrama tanpa alasan. Otomatis tertulis <b>"A"</b> di Rekapitulasi.</p>
+          </div>
+        </div>
+
+        <div class="two-col-grid" style="margin-top:16px;">
+          <!-- Form Input Alpha -->
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Input Santri Alpha</div>
+                <div class="card-subtitle">Scan barcode/QR atau ketik Id YYS / Nama</div>
+              </div>
+              <button id="btnToggleAlphaCam" class="btn btn-soft btn-sm" onclick="toggleScanner('alpha')">Scan Kamera</button>
+            </div>
+
+            <div id="alphaScannerBox" class="scanner-box hidden">
+              <div id="qrReaderAlpha" class="qr-reader-el" style="min-height:190px;"></div>
+            </div>
+
+            <form onsubmit="handleSaveAlpha(event)">
+              <div class="form-group autocomplete-wrap">
+                <label class="form-label">Cari Santri (Scan Barcode / Id YYS / Nama)</label>
+                <input id="alphaSearchSantri" type="text" class="input-box" placeholder="Scan barcode atau ketik nama / Id YYS..." oninput="handleSantriAutocomplete('alpha', this.value)" onkeydown="handleBarcodeEnter(event, 'alpha')" autocomplete="off" />
+                <div id="alphaAutocomplete" class="autocomplete-list hidden"></div>
+              </div>
+
+              <div id="alphaSelectedCard" class="scan-result-banner error hidden" style="margin-bottom:14px; margin-top:0;">
+                <div>
+                  <div id="alphaSelNama" style="font-weight:700;">—</div>
+                  <div id="alphaSelMeta" style="font-size:12px;">Id YYS: — · Kamar: —</div>
+                </div>
+                <span class="badge badge-A">Alpha (A)</span>
+              </div>
+
+              <input id="alphaSelectedId" type="hidden" />
+
+              <div class="form-group">
+                <label class="form-label">Tanggal Alpha</label>
+                <input id="alphaTanggal" type="date" class="input-box" required />
+              </div>
+
+              <div class="form-group">
+                <label class="form-label">Keterangan</label>
+                <textarea id="alphaKeterangan" class="input-box" rows="2" placeholder="Contoh: Terlambat kembali ke asrama tanpa keterangan"></textarea>
+              </div>
+
+              <button id="btnSaveAlpha" type="submit" class="btn btn-primary btn-block">Simpan Alpha (Tulis "A")</button>
+            </form>
+          </div>
+
+          <!-- Tabel Data Santri Alpha -->
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Data Santri yang Alpha</div>
+                <div class="card-subtitle">Santri terlambat tanpa izin tercatat</div>
+              </div>
+              <div style="display:flex; gap:8px;">
+                <input id="alphaFilterDate" type="date" class="input-box" style="width:auto; padding:6px 10px;" onchange="loadAlpha()" />
+                <button class="btn btn-outline btn-sm" onclick="clearAlphaFilter()">Semua</button>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <input id="alphaTableSearch" type="text" class="input-box" placeholder="Cari data Alpha (Id YYS / Nama / Kamar)..." oninput="loadAlpha()" />
+            </div>
+
+            <div class="table-wrap" style="max-height:420px; overflow-y:auto;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Tanggal</th>
+                    <th>Id YYS</th>
+                    <th>Nama</th>
+                    <th>Kamar</th>
+                    <th>Keterangan</th>
+                    <th>Aksi</th>
+                  </tr>
+                </thead>
+                <tbody id="alphaTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 6: DATA SANTRI ==================== -->
+      <section id="page-santri" class="page-section hidden">
+        <div class="page-header">
+          <div>
+            <h1>Data Santri</h1>
+            <p>Kelola database santri (<b>No, Id YYS, Nama, Kamar</b>) beserta kartu QR Code untuk scan absen.</p>
+          </div>
+          <div class="page-actions">
+            <button class="btn btn-outline" onclick="openQrBatchModal()">Cetak Semua QR</button>
+            <button class="btn btn-outline" onclick="openImportModal()">Import CSV</button>
+            <button class="btn btn-primary" onclick="openSantriModal()">+ Tambah Santri</button>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px;">
+          <div class="filter-bar">
+            <div class="filter-item" style="flex:1;">
+              <label>Cari Santri</label>
+              <input id="santriSearchInput" type="text" class="input-box" placeholder="Cari berdasarkan Id YYS, Nama, atau Kamar..." oninput="renderSantriTable()" />
+            </div>
+            <div class="filter-item">
+              <label>Filter Kamar</label>
+              <select id="santriKamarFilter" class="input-box" onchange="renderSantriTable()">
+                <option value="">Semua Kamar</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:60px;">No</th>
+                  <th>Id YYS</th>
+                  <th>Nama</th>
+                  <th>Kamar</th>
+                  <th style="width:190px;">Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="santriTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 7: PENGATURAN ==================== -->
+      <section id="page-pengaturan" class="page-section hidden">
+        <div class="page-header">
+          <div>
+            <h1>Pengaturan &amp; Database</h1>
+            <p>Inisialisasi Spreadsheet, isi data contoh untuk uji coba, dan kelola akun login pengurus Kamtib.</p>
+          </div>
+        </div>
+
+        <div class="two-col-grid" style="margin-top:16px;">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Database Google Spreadsheet</div>
+                <div class="card-subtitle">Sheet: Santri, Rekapitulasi, Perizinan, Alpha, LogAbsen, Users</div>
+              </div>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:10px;">
+              <button class="btn btn-primary" onclick="runSetupFromSettings()">Periksa &amp; Sinkronkan Sheet Database</button>
+              <button class="btn btn-soft" onclick="runSeedSample()">Isi 8 Data Santri Contoh (Untuk Uji Coba)</button>
+              <button class="btn btn-outline" onclick="openSpreadsheetLink()">Buka Google Spreadsheet</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Akun Pengurus Kamtib</div>
+                <div class="card-subtitle">Multi-user login tersimpan di sheet Users</div>
+              </div>
+              <button class="btn btn-primary btn-sm" onclick="openUserModal()">+ Tambah Akun</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Username</th>
+                    <th>Nama Lengkap</th>
+                    <th>Jabatan</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="usersTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </main>
+
+    <!-- MOBILE CURVED BOTTOM NAVIGATION BAR -->
+    <nav id="mobileBottomNav" class="mobile-bottom-nav" aria-label="Navigasi Mobile">
+      <div class="mobile-nav-bg">
+        <div id="mobileNavTrack" class="mobile-nav-svg-track">
+          <svg width="2200" height="70" viewBox="0 0 2200 70" preserveAspectRatio="none">
+            <path d="M 0 0 L 1048 0 C 1066 0, 1066 36, 1100 36 C 1134 36, 1134 0, 1152 0 L 2200 0 L 2200 70 L 0 70 Z" fill="#FFFFFF" />
+          </svg>
+        </div>
+      </div>
+
+      <div class="mobile-nav-items">
+        <button type="button" class="mobile-nav-btn active" data-page="dashboard" onclick="navigateTo('dashboard')">
+          <span class="mnav-icon-wrap">
+            <svg viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>
+            </svg>
+          </span>
+          <span class="mnav-label">Dashboard</span>
+        </button>
+
+        <button type="button" class="mobile-nav-btn" data-page="rekap" onclick="navigateTo('rekap')">
+          <span class="mnav-icon-wrap">
+            <svg viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="16" rx="2"/>
+              <path d="M7 14v-3"/><path d="M12 14V8"/><path d="M17 14v-5"/>
+            </svg>
+          </span>
+          <span class="mnav-label">Rekap</span>
+        </button>
+
+        <button type="button" class="mobile-nav-btn" data-page="absen" onclick="navigateTo('absen')">
+          <span class="mnav-icon-wrap">
+            <svg viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/>
+              <path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/>
+              <rect x="7" y="7" width="4" height="4"/><rect x="13" y="7" width="4" height="4"/>
+              <rect x="7" y="13" width="4" height="4"/><path d="M13 13h4v4h-4z"/>
+            </svg>
+          </span>
+          <span class="mnav-label">Absen QR</span>
+        </button>
+
+        <button type="button" class="mobile-nav-btn" data-page="perizinan" onclick="navigateTo('perizinan')">
+          <span class="mnav-icon-wrap">
+            <svg viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+              <path d="M14 2v6h6"/><path d="M9 15l2 2 4-4"/>
+            </svg>
+          </span>
+          <span class="mnav-label">Izin</span>
+        </button>
+
+        <button type="button" class="mobile-nav-btn" data-page="alpha" onclick="navigateTo('alpha')">
+          <span class="mnav-icon-wrap">
+            <svg viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9"/>
+              <path d="M12 8v4"/><path d="M12 16h.01"/>
+            </svg>
+          </span>
+          <span class="mnav-label">Alpha</span>
+        </button>
+      </div>
+
+      <div class="mobile-nav-home-bar"></div>
+    </nav>
   </div>
 
-  <script>
-    // 1. Ganti dengan URL /exec hasil Deploy > New deployment di Apps Script
-    const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwoCaJTC0yOP4DfyDY81sZPGwFpQ0Al0xJO2Zqxdu9cCN038tMmHHrkfsoGdssumWOPUQ/exec";
-    // 2. Harus sama persis dengan CONFIG.API_SECRET_KEY di Code.gs
-    const API_SECRET_KEY = "KAMTIB_SCANNER_2026";
+  <!-- ==================== MODALS ==================== -->
+  <!-- Modal Santri -->
+  <div id="santriModal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3 id="santriModalTitle">Tambah Santri</h3>
+        <button class="icon-circle-btn" onclick="closeModal('santriModal')">✕</button>
+      </div>
+      <form onsubmit="handleSaveSantri(event)">
+        <input id="santriOriginalId" type="hidden" />
+        <div class="form-group">
+          <label class="form-label">No (Opsional, otomatis jika kosong)</label>
+          <input id="santriNoInput" type="number" class="input-box" placeholder="1" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Id YYS (Dipakai untuk QR Code / Barcode)</label>
+          <input id="santriIdInput" type="text" class="input-box" placeholder="Contoh: YYS-2026-001" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Nama Lengkap Santri</label>
+          <input id="santriNamaInput" type="text" class="input-box" placeholder="Contoh: Ahmad Fauzan" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Kamar</label>
+          <input id="santriKamarInput" type="text" class="input-box" placeholder="Contoh: Al-Farabi 01" required />
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
+          <button type="button" class="btn btn-outline" onclick="closeModal('santriModal')">Batal</button>
+          <button type="submit" class="btn btn-primary">Simpan Data</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
-    const tanggalEl = document.getElementById("tanggal");
-    const idEl = document.getElementById("idYys");
-    const statusEl = document.getElementById("status");
-    const btnKamera = document.getElementById("btnKamera");
+  <!-- Modal Import CSV -->
+  <div id="importModal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>Import Data Santri (CSV / Paste)</h3>
+        <button class="icon-circle-btn" onclick="closeModal('importModal')">✕</button>
+      </div>
+      <p style="font-size:12.5px; color:var(--text-secondary); margin-bottom:10px;">
+        Tempel baris data dengan format <b>Id YYS, Nama, Kamar</b> atau <b>No, Id YYS, Nama, Kamar</b> (dipisah koma atau tab dari Excel/Spreadsheet).
+      </p>
+      <textarea id="importTextArea" class="input-box" rows="7" placeholder="YYS-2026-010, Budi Santoso, Al-Farabi 01&#10;YYS-2026-011, Hasan Basri, Ibnu Sina 02"></textarea>
+      <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:14px;">
+        <button type="button" class="btn btn-outline" onclick="closeModal('importModal')">Batal</button>
+        <button type="button" class="btn btn-primary" onclick="handleImportSantri()">Import Sekarang</button>
+      </div>
+    </div>
+  </div>
 
-    tanggalEl.value = new Date().toISOString().slice(0, 10);
+  <!-- Modal QR Print -->
+  <div id="qrModal" class="modal-backdrop hidden">
+    <div class="modal-box" style="max-width:760px;">
+      <div class="modal-head no-print">
+        <h3 id="qrModalTitle">Kartu QR Code Santri</h3>
+        <div style="display:flex; gap:8px;">
+          <button class="btn btn-primary btn-sm" onclick="printQrModal()">Cetak</button>
+          <button class="icon-circle-btn" onclick="closeModal('qrModal')">✕</button>
+        </div>
+      </div>
+      <div id="qrModalContainer" class="qr-grid-print"></div>
+    </div>
+  </div>
 
-    let scanner = null;
-    let kameraAktif = false;
-    let lastScan = "";
-    let lastTime = 0;
+  <!-- Modal User Kamtib -->
+  <div id="userModal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>Tambah / Ubah Akun Kamtib</h3>
+        <button class="icon-circle-btn" onclick="closeModal('userModal')">✕</button>
+      </div>
+      <form onsubmit="handleSaveUser(event)">
+        <div class="form-group">
+          <label class="form-label">Username</label>
+          <input id="userUsernameInput" type="text" class="input-box" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Password</label>
+          <input id="userPasswordInput" type="password" class="input-box" placeholder="Isi password akun" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Nama Lengkap</label>
+          <input id="userNamaInput" type="text" class="input-box" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Jabatan</label>
+          <input id="userJabatanInput" type="text" class="input-box" value="Pengurus Kamtib" />
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:14px;">
+          <button type="button" class="btn btn-outline" onclick="closeModal('userModal')">Batal</button>
+          <button type="submit" class="btn btn-primary">Simpan Akun</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
-    function showStatus(msg, type = "info") {
-      statusEl.textContent = msg;
-      statusEl.className = type;
-    }
+  <!-- TOASTS -->
+  <div id="toastContainer" class="toast-container"></div>
 
-    async function kirimAbsen(idYys) {
-      const cleanId = (idYys || "").trim();
-      if (!cleanId) return;
-
-      showStatus("Mengirim " + cleanId + "...", "info");
-      try {
-        const res = await fetch(APPS_SCRIPT_URL, {
-          method: "POST",
-          headers: { "Content-Type": "text/plain;charset=utf-8" },
-          body: JSON.stringify({
-            action: "absen_qr",
-            apiKey: API_SECRET_KEY,
-            id_yys: cleanId,
-            tanggal: tanggalEl.value,
-            petugas: "Scanner QR (GitHub)"
-          })
-        });
-
-        const data = await res.json();
-        if (data.success) {
-          showStatus(data.message || ("Tercatat (H): " + cleanId), "ok");
-          idEl.value = "";
-          idEl.focus();
-        } else {
-          showStatus(data.message || "Gagal mencatat absen.", "err");
-        }
-      } catch (err) {
-        showStatus("Gagal terhubung ke server: " + err.message, "err");
-      }
-    }
-
-    async function toggleKamera() {
-      if (!scanner) {
-        scanner = new Html5Qrcode("reader");
-      }
-      if (kameraAktif) {
-        await scanner.stop().catch(() => {});
-        kameraAktif = false;
-        btnKamera.textContent = "Buka Kamera";
-        return;
-      }
-      try {
-        await scanner.start(
-          { facingMode: "environment" },
-          { fps: 10, qrbox: { width: 220, height: 220 } },
-          (decodedText) => {
-            const now = Date.now();
-            if (decodedText === lastScan && now - lastTime < 2500) return;
-            lastScan = decodedText;
-            lastTime = now;
-            kirimAbsen(decodedText);
-          },
-          () => {}
-        );
-        kameraAktif = true;
-        btnKamera.textContent = "Tutup Kamera";
-      } catch (err) {
-        showStatus("Kamera gagal dibuka: " + err, "err");
-      }
-    }
-
-    btnKamera.addEventListener("click", toggleKamera);
-    document.getElementById("btnKirim").addEventListener("click", () => kirimAbsen(idEl.value));
-    idEl.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") kirimAbsen(idEl.value);
-    });
-  </script>
+  <?!= include('Scripts'); ?>
 </body>
 </html>
